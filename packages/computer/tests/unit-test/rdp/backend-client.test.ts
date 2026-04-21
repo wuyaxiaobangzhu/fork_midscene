@@ -45,6 +45,7 @@ function createClientWithChild() {
   const child = new FakeChildProcess();
   const client = new HelperProcessRDPBackendClient({
     spawnFn: () => child as any,
+    helperPath: '/fake/rdp-helper',
   });
   return {
     child,
@@ -164,6 +165,7 @@ describe('HelperProcessRDPBackendClient', () => {
 
     const client = new HelperProcessRDPBackendClient({
       spawnFn: () => spawnedChildren[spawnCount++] as any,
+      helperPath: '/fake/rdp-helper',
     });
 
     onNextRequest(firstChild, (request) => {

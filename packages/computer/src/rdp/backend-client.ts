@@ -103,6 +103,7 @@ export class UnsupportedRDPBackendClient implements RDPBackendClient {
 
 export class HelperProcessRDPBackendClient implements RDPBackendClient {
   private readonly spawnFn: SpawnFn;
+  private readonly resolveHelperPath: () => string;
   private child?: ChildProcessWithoutNullStreams;
   private stdoutReader?: Interface;
   private stderrReader?: Interface;
@@ -112,8 +113,12 @@ export class HelperProcessRDPBackendClient implements RDPBackendClient {
   private connected = false;
   private fatalHelperError?: Error;
 
-  constructor(options?: { spawnFn?: SpawnFn }) {
+  constructor(options?: { spawnFn?: SpawnFn; helperPath?: string }) {
     this.spawnFn = options?.spawnFn || spawn;
+    const overridePath = options?.helperPath;
+    this.resolveHelperPath = overridePath
+      ? () => overridePath
+      : getRdpHelperBinaryPath;
   }
 
   async connect(config: RDPConnectionConfig): Promise<RDPConnectionInfo> {
@@ -255,7 +260,7 @@ export class HelperProcessRDPBackendClient implements RDPBackendClient {
       return;
     }
 
-    const helperPath = getRdpHelperBinaryPath();
+    const helperPath = this.resolveHelperPath();
     debug('starting rdp helper', { helperPath });
     const child = this.spawnFn(helperPath, [], {
       stdio: ['pipe', 'pipe', 'pipe'],
