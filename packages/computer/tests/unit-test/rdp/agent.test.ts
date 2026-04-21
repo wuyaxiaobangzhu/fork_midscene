@@ -1,6 +1,7 @@
 import type { Size } from '@midscene/core';
 import { ComputerAgent, RDPDevice, agentFromComputer } from '../../../src';
 import type {
+  LocateResultElement,
   RDPBackendClient,
   RDPConnectionConfig,
   RDPConnectionInfo,
@@ -68,6 +69,23 @@ class FakeRDPBackend implements RDPBackendClient {
   }
 }
 
+function createLocate(
+  center: [number, number],
+  content = 'target',
+): LocateResultElement {
+  return {
+    id: content,
+    rect: {
+      left: center[0] - 10,
+      top: center[1] - 10,
+      width: 20,
+      height: 20,
+    },
+    center,
+    content,
+  };
+}
+
 describe('@midscene/computer RDP device', () => {
   it('connects and exposes the RDP device through agentFromComputer', async () => {
     const backend = new FakeRDPBackend();
@@ -112,20 +130,21 @@ describe('@midscene/computer RDP device', () => {
     expect(tap).toBeDefined();
 
     await tap!.call({
-      locate: {
-        id: 'target',
-        rect: { left: 90, top: 190, width: 20, height: 20 },
-        center: [100, 200],
-        content: 'target',
-      },
+      locate: createLocate([100, 200]),
     });
 
-    expect(backend.calls).toEqual(
-      expect.arrayContaining([
-        { name: 'mouseMove', args: [100, 200] },
-        { name: 'mouseButton', args: ['left', 'click'] },
-      ]),
+    const mouseMoves = backend.calls.filter(
+      (call) => call.name === 'mouseMove',
     );
+    expect(mouseMoves).toHaveLength(8);
+    expect(mouseMoves.at(-1)).toEqual({
+      name: 'mouseMove',
+      args: [100, 200],
+    });
+    expect(backend.calls.slice(-2)).toEqual([
+      { name: 'mouseButton', args: ['left', 'down'] },
+      { name: 'mouseButton', args: ['left', 'up'] },
+    ]);
   });
 
   it('clears then types through the backend input action', async () => {
@@ -144,12 +163,7 @@ describe('@midscene/computer RDP device', () => {
     await input!.call({
       value: 'hello',
       mode: 'replace',
-      locate: {
-        id: 'field',
-        rect: { left: 0, top: 0, width: 10, height: 10 },
-        center: [5, 5],
-        content: '',
-      },
+      locate: createLocate([5, 5], 'field'),
     });
 
     expect(backend.calls).toEqual(
@@ -159,6 +173,142 @@ describe('@midscene/computer RDP device', () => {
         { name: 'clearInput', args: [] },
         { name: 'typeText', args: ['hello'] },
       ]),
+    );
+  });
+
+  it('lists the connected RDP display as a single primary monitor', async () => {
+    const backend = new FakeRDPBackend();
+    const device = new RDPDevice({
+      host: '10.0.0.1',
+      backend,
+    });
+    await device.connect();
+
+    const listDisplays = device
+      .actionSpace()
+      .find((action) => action.name === 'ListDisplays');
+    expect(listDisplays).toBeDefined();
+
+    await expect(listDisplays!.call(undefined)).resolves.toEqual([
+      {
+        id: 'session-1',
+        name: 'RDP 10.0.0.1:3389 (1920x1080)',
+        primary: true,
+      },
+    ]);
+  });
+
+  it('supports middle click through the RDP backend', async () => {
+    const backend = new FakeRDPBackend();
+    const device = new RDPDevice({
+      host: '10.0.0.1',
+      backend,
+    });
+    await device.connect();
+
+    const middleClick = device
+      .actionSpace()
+      .find((action) => action.name === 'MiddleClick');
+    expect(middleClick).toBeDefined();
+
+    await middleClick!.call({
+      locate: createLocate([120, 240], 'middle-target'),
+    });
+
+    expect(backend.calls.at(-1)).toEqual({
+      name: 'mouseButton',
+      args: ['middle', 'click'],
+    });
+  });
+
+  it('moves smoothly for hover and keeps the final pointer position', async () => {
+    const backend = new FakeRDPBackend();
+    const device = new RDPDevice({
+      host: '10.0.0.1',
+      backend,
+    });
+    await device.connect();
+
+    const hover = device
+      .actionSpace()
+      .find((action) => action.name === 'Hover');
+    expect(hover).toBeDefined();
+
+    await hover!.call({
+      locate: createLocate([300, 400], 'hover-target'),
+    });
+
+    const mouseMoves = backend.calls.filter(
+      (call) => call.name === 'mouseMove',
+    );
+    expect(mouseMoves).toHaveLength(10);
+    expect(mouseMoves.at(-1)).toEqual({
+      name: 'mouseMove',
+      args: [300, 400],
+    });
+    expect(backend.calls.some((call) => call.name === 'mouseButton')).toBe(
+      false,
+    );
+  });
+
+  it('splits scroll into repeated wheel steps and anchors them to the target', async () => {
+    const backend = new FakeRDPBackend();
+    const device = new RDPDevice({
+      host: '10.0.0.1',
+      backend,
+    });
+    await device.connect();
+
+    const scroll = device
+      .actionSpace()
+      .find((action) => action.name === 'Scroll');
+    expect(scroll).toBeDefined();
+
+    await scroll!.call({
+      direction: 'down',
+      distance: 360,
+      scrollType: 'singleAction',
+      locate: createLocate([640, 360], 'scroll-target'),
+    });
+
+    const wheelCalls = backend.calls.filter((call) => call.name === 'wheel');
+    expect(wheelCalls).toEqual([
+      { name: 'wheel', args: ['down', 120, 640, 360] },
+      { name: 'wheel', args: ['down', 120, 640, 360] },
+      { name: 'wheel', args: ['down', 120, 640, 360] },
+    ]);
+  });
+
+  it('drags with a held press and releases on the drop target', async () => {
+    const backend = new FakeRDPBackend();
+    const device = new RDPDevice({
+      host: '10.0.0.1',
+      backend,
+    });
+    await device.connect();
+
+    const dragAndDrop = device
+      .actionSpace()
+      .find((action) => action.name === 'DragAndDrop');
+    expect(dragAndDrop).toBeDefined();
+
+    await dragAndDrop!.call({
+      from: createLocate([200, 220], 'drag-source'),
+      to: createLocate([800, 640], 'drag-target'),
+    });
+
+    const mouseButtons = backend.calls.filter(
+      (call) => call.name === 'mouseButton',
+    );
+    expect(mouseButtons).toEqual([
+      { name: 'mouseButton', args: ['left', 'down'] },
+      { name: 'mouseButton', args: ['left', 'up'] },
+    ]);
+    expect(backend.calls.findLast((call) => call.name === 'mouseMove')).toEqual(
+      {
+        name: 'mouseMove',
+        args: [800, 640],
+      },
     );
   });
 });

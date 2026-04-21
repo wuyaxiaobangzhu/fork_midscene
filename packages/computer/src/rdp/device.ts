@@ -9,6 +9,9 @@ import {
   type AbstractInterface,
   type ActionInputParam,
   type ActionKeyboardPressParam,
+  type ActionTapParam,
+  actionTapParamSchema,
+  defineAction,
   defineActionClearInput,
   defineActionDoubleClick,
   defineActionDragAndDrop,
@@ -19,7 +22,9 @@ import {
   defineActionScroll,
   defineActionTap,
 } from '@midscene/core/device';
+import { sleep } from '@midscene/core/utils';
 import { getDebug } from '@midscene/shared/logger';
+import type { DisplayInfo } from '../device';
 import { createDefaultRDPBackendClient } from './backend-client';
 import type {
   RDPBackendClient,
@@ -30,8 +35,22 @@ import type {
 
 const debug = getDebug('rdp:device');
 
+const SMOOTH_MOVE_STEPS_TAP = 8;
+const SMOOTH_MOVE_STEPS_MOUSE_MOVE = 10;
+const SMOOTH_MOVE_STEPS_DRAG = 12;
+const SMOOTH_MOVE_DELAY_TAP = 8;
+const SMOOTH_MOVE_DELAY_MOUSE_MOVE = 10;
+const SMOOTH_MOVE_DELAY_DRAG = 10;
+const MOUSE_MOVE_EFFECT_WAIT = 300;
+const CLICK_HOLD_DURATION = 50;
+const DRAG_HOLD_DURATION = 100;
+const INPUT_FOCUS_DELAY = 300;
+const INPUT_CLEAR_DELAY = 150;
+const SCROLL_STEP_DELAY = 100;
+const SCROLL_COMPLETE_DELAY = 500;
 const DEFAULT_SCROLL_DISTANCE = 480;
-const EDGE_SCROLL_STEPS = 8;
+const EDGE_SCROLL_STEPS = 10;
+const DEFAULT_SCROLL_STEP_AMOUNT = 120;
 
 export interface RDPDeviceOpt extends RDPConnectionConfig {
   backend?: RDPBackendClient;
@@ -45,6 +64,7 @@ export class RDPDevice implements AbstractInterface {
   private readonly backend: RDPBackendClient;
   private connectionInfo?: RDPConnectionInfo;
   private destroyed = false;
+  private cursorPosition?: [number, number];
   uri?: string;
 
   constructor(options: RDPDeviceOpt) {
@@ -76,6 +96,10 @@ export class RDPDevice implements AbstractInterface {
       username: this.options.username,
     });
     this.connectionInfo = await this.backend.connect(this.options);
+    this.cursorPosition = [
+      Math.round(this.connectionInfo.size.width / 2),
+      Math.round(this.connectionInfo.size.height / 2),
+    ];
   }
 
   async screenshotBase64(): Promise<string> {
@@ -93,6 +117,8 @@ export class RDPDevice implements AbstractInterface {
       return;
     }
     this.destroyed = true;
+    this.connectionInfo = undefined;
+    this.cursorPosition = undefined;
     await this.backend.disconnect();
   }
 
@@ -100,31 +126,51 @@ export class RDPDevice implements AbstractInterface {
     const defaultActions: DeviceAction<any>[] = [
       defineActionTap(async ({ locate }) => {
         const element = this.requireLocate(locate, 'tap');
-        await this.moveToElement(element);
-        await this.backend.mouseButton('left', 'click');
+        await this.moveToElement(element, {
+          steps: SMOOTH_MOVE_STEPS_TAP,
+          stepDelayMs: SMOOTH_MOVE_DELAY_TAP,
+        });
+        await this.backend.mouseButton('left', 'down');
+        await sleep(CLICK_HOLD_DURATION);
+        await this.backend.mouseButton('left', 'up');
       }),
       defineActionDoubleClick(async ({ locate }) => {
         const element = this.requireLocate(locate, 'double click');
-        await this.moveToElement(element);
+        await this.moveToElement(element, {
+          steps: SMOOTH_MOVE_STEPS_TAP,
+          stepDelayMs: SMOOTH_MOVE_DELAY_TAP,
+        });
         await this.backend.mouseButton('left', 'doubleClick');
       }),
       defineActionRightClick(async ({ locate }) => {
         const element = this.requireLocate(locate, 'right click');
-        await this.moveToElement(element);
+        await this.moveToElement(element, {
+          steps: SMOOTH_MOVE_STEPS_TAP,
+          stepDelayMs: SMOOTH_MOVE_DELAY_TAP,
+        });
         await this.backend.mouseButton('right', 'click');
       }),
       defineActionHover(async ({ locate }) => {
         const element = this.requireLocate(locate, 'hover');
-        await this.moveToElement(element);
+        await this.moveToElement(element, {
+          steps: SMOOTH_MOVE_STEPS_MOUSE_MOVE,
+          stepDelayMs: SMOOTH_MOVE_DELAY_MOUSE_MOVE,
+          settleDelayMs: MOUSE_MOVE_EFFECT_WAIT,
+        });
       }),
       defineActionInput(async (param: ActionInputParam) => {
         this.assertConnected();
         if (param.locate) {
-          await this.moveToElement(param.locate);
+          await this.moveToElement(param.locate, {
+            steps: SMOOTH_MOVE_STEPS_TAP,
+            stepDelayMs: SMOOTH_MOVE_DELAY_TAP,
+          });
           await this.backend.mouseButton('left', 'click');
+          await sleep(INPUT_FOCUS_DELAY);
         }
         if (param.mode !== 'typeOnly') {
           await this.clearInput();
+          await sleep(INPUT_CLEAR_DELAY);
         }
         if (param.mode === 'clear') {
           return;
@@ -136,16 +182,24 @@ export class RDPDevice implements AbstractInterface {
       defineActionClearInput(async ({ locate }) => {
         this.assertConnected();
         if (locate) {
-          await this.moveToElement(locate);
+          await this.moveToElement(locate, {
+            steps: SMOOTH_MOVE_STEPS_TAP,
+            stepDelayMs: SMOOTH_MOVE_DELAY_TAP,
+          });
           await this.backend.mouseButton('left', 'click');
+          await sleep(INPUT_FOCUS_DELAY);
         }
         await this.clearInput();
+        await sleep(INPUT_CLEAR_DELAY);
       }),
       defineActionKeyboardPress(
         async ({ locate, keyName }: ActionKeyboardPressParam) => {
           this.assertConnected();
           if (locate) {
-            await this.moveToElement(locate);
+            await this.moveToElement(locate, {
+              steps: SMOOTH_MOVE_STEPS_TAP,
+              stepDelayMs: SMOOTH_MOVE_DELAY_TAP,
+            });
             await this.backend.mouseButton('left', 'click');
           }
           await this.backend.keyPress(keyName);
@@ -155,35 +209,79 @@ export class RDPDevice implements AbstractInterface {
         this.assertConnected();
         const target = param.locate;
         if (target) {
-          await this.moveToElement(target);
+          await this.moveToElement(target, {
+            steps: SMOOTH_MOVE_STEPS_MOUSE_MOVE,
+            stepDelayMs: SMOOTH_MOVE_DELAY_MOUSE_MOVE,
+          });
         }
         if (param.scrollType && param.scrollType !== 'singleAction') {
           const direction = this.edgeScrollDirection(param.scrollType);
           for (let i = 0; i < EDGE_SCROLL_STEPS; i++) {
-            await this.backend.wheel(
+            await this.performWheel(
               direction,
               DEFAULT_SCROLL_DISTANCE,
               target?.center[0],
               target?.center[1],
             );
           }
+          await sleep(SCROLL_COMPLETE_DELAY);
           return;
         }
-        await this.backend.wheel(
+        await this.performWheel(
           param.direction || 'down',
           param.distance || DEFAULT_SCROLL_DISTANCE,
           target?.center[0],
           target?.center[1],
         );
+        await sleep(SCROLL_COMPLETE_DELAY);
       }),
       defineActionDragAndDrop(async ({ from, to }) => {
         this.assertConnected();
         const source = this.requireLocate(from, 'drag source');
         const target = this.requireLocate(to, 'drag target');
-        await this.moveToElement(source);
+        await this.moveToElement(source, {
+          steps: SMOOTH_MOVE_STEPS_TAP,
+          stepDelayMs: SMOOTH_MOVE_DELAY_TAP,
+        });
         await this.backend.mouseButton('left', 'down');
-        await this.moveToElement(target);
+        await sleep(DRAG_HOLD_DURATION);
+        await this.moveToElement(target, {
+          steps: SMOOTH_MOVE_STEPS_DRAG,
+          stepDelayMs: SMOOTH_MOVE_DELAY_DRAG,
+        });
+        await sleep(DRAG_HOLD_DURATION);
         await this.backend.mouseButton('left', 'up');
+      }),
+      defineAction<typeof actionTapParamSchema, ActionTapParam>({
+        name: 'MiddleClick',
+        description: 'Middle click the element',
+        sample: {
+          locate: { prompt: 'the browser tab close target' },
+        },
+        paramSchema: actionTapParamSchema,
+        call: async ({ locate }) => {
+          const element = this.requireLocate(locate, 'middle click');
+          await this.moveToElement(element, {
+            steps: SMOOTH_MOVE_STEPS_TAP,
+            stepDelayMs: SMOOTH_MOVE_DELAY_TAP,
+          });
+          await this.backend.mouseButton('middle', 'click');
+        },
+      }),
+      defineAction({
+        name: 'ListDisplays',
+        description: 'List all available displays/monitors',
+        call: async (): Promise<DisplayInfo[]> => {
+          this.assertConnected();
+          const size = await this.size();
+          return [
+            {
+              id: this.connectionInfo?.sessionId || this.options.host,
+              name: `RDP ${this.connectionInfo?.server || this.options.host} (${size.width}x${size.height})`,
+              primary: true,
+            },
+          ];
+        },
       }),
     ];
 
@@ -213,12 +311,18 @@ export class RDPDevice implements AbstractInterface {
     return locate;
   }
 
-  private async moveToElement(element: LocateResultElement): Promise<void> {
+  private async moveToElement(
+    element: LocateResultElement,
+    options?: {
+      steps?: number;
+      stepDelayMs?: number;
+      settleDelayMs?: number;
+    },
+  ): Promise<void> {
     this.assertConnected();
-    await this.backend.mouseMove(
-      Math.round(element.center[0]),
-      Math.round(element.center[1]),
-    );
+    const targetX = Math.round(element.center[0]);
+    const targetY = Math.round(element.center[1]);
+    await this.movePointer(targetX, targetY, options);
   }
 
   private async clearInput(): Promise<void> {
@@ -246,6 +350,56 @@ export class RDPDevice implements AbstractInterface {
         return 'down';
       default:
         throw new Error(`Unsupported scroll type: ${scrollType}`);
+    }
+  }
+
+  private async movePointer(
+    targetX: number,
+    targetY: number,
+    options?: {
+      steps?: number;
+      stepDelayMs?: number;
+      settleDelayMs?: number;
+    },
+  ): Promise<void> {
+    this.assertConnected();
+    const start = this.cursorPosition || [targetX, targetY];
+    const steps = Math.max(1, options?.steps || 1);
+    const stepDelayMs = options?.stepDelayMs || 0;
+
+    for (let step = 1; step <= steps; step++) {
+      const x = Math.round(start[0] + ((targetX - start[0]) * step) / steps);
+      const y = Math.round(start[1] + ((targetY - start[1]) * step) / steps);
+      await this.backend.mouseMove(x, y);
+      this.cursorPosition = [x, y];
+      if (stepDelayMs > 0 && step < steps) {
+        await sleep(stepDelayMs);
+      }
+    }
+
+    if (options?.settleDelayMs) {
+      await sleep(options.settleDelayMs);
+    }
+  }
+
+  private async performWheel(
+    direction: RDPScrollDirection,
+    amount: number,
+    x?: number,
+    y?: number,
+  ): Promise<void> {
+    let remaining = Math.abs(amount);
+    if (remaining === 0) {
+      remaining = DEFAULT_SCROLL_STEP_AMOUNT;
+    }
+
+    while (remaining > 0) {
+      const chunk = Math.min(remaining, DEFAULT_SCROLL_STEP_AMOUNT);
+      await this.backend.wheel(direction, chunk, x, y);
+      remaining -= chunk;
+      if (remaining > 0) {
+        await sleep(SCROLL_STEP_DELAY);
+      }
     }
   }
 }
