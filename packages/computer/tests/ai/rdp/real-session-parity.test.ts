@@ -130,5 +130,33 @@ describe.skipIf(!shouldRunRealRdpTest)(
           ),
       );
     });
+
+    it('walks through tap, scroll, keyboard, hover, and middle click in one session', async () => {
+      await runScenario(
+        'walkthrough',
+        'You are controlling a remote Windows desktop via the RDP protocol. This walkthrough exercises several action types — Tap, Scroll, KeyboardPress, Hover, and MiddleClick — in a single session so the generated report shows them together. Use the action that matches each sub-step literally; do not substitute one for another.',
+        async (agent) => {
+          await agent.aiAct(
+            'Tap the Windows Start button on the remote desktop taskbar to open the Start menu.',
+          );
+          await agent.aiAct(
+            'In the Start menu, switch to the "全部" (All apps) list by tapping the "全部" entry.',
+          );
+          await agent.aiAct(
+            'Scroll down inside the All apps list so the visible entries clearly change from the initial top entries (e.g. 7-Zip, Access) to later ones (e.g. 抖音, Excel, 飞连). Stop once later entries are clearly visible.',
+          );
+          await agent.aiAct(
+            'Press the Escape key to close the Start menu and return focus to the desktop.',
+          );
+          await agent.aiAct(
+            'Hover the system clock area at the bottom-right of the taskbar using the Hover action. Do not click.',
+          );
+          await agent.aiAct(
+            'Middle-click the Microsoft Edge icon on the taskbar using the MiddleClick action so a new Edge browser window opens on the remote desktop. Stop once the new Edge window is clearly visible.',
+          );
+          return 'walkthrough-complete';
+        },
+      );
+    });
   },
 );
