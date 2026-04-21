@@ -145,6 +145,7 @@ packages/all-in-one-playground/static/*
 .rslib
 **/.rslib
 **/.native-build/
+docs/
 
 # jetbrains
 .idea/
