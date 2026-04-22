@@ -404,4 +404,57 @@ export class TaskCache {
       this.appendCache(newRecord);
     }
   }
+
+  /**
+   * Dynamically update the cacheId and corresponding cacheFilePath.
+   * This allows external code to control which cache file to read/write
+   * before each operation.
+   *
+   * @param cacheId - The new cache identifier
+   * @param cacheFilePath - Optional explicit file path; if not provided,
+   *                        a path will be generated from the new cacheId
+   */
+  setCacheId(cacheId: string, cacheFilePath?: string) {
+    assert(cacheId, 'cacheId is required');
+
+    // Sanitize the new cacheId
+    let safeCacheId = replaceIllegalPathCharsAndSpace(cacheId);
+    const cacheMaxFilenameLength =
+      globalConfigManager.getEnvConfigValueAsNumber(
+        MIDSCENE_CACHE_MAX_FILENAME_LENGTH,
+      ) ?? DEFAULT_CACHE_MAX_FILENAME_LENGTH;
+    if (Buffer.byteLength(safeCacheId, 'utf8') > cacheMaxFilenameLength) {
+      const prefix = safeCacheId.slice(0, 32);
+      const hash = generateHashId(undefined, safeCacheId);
+      safeCacheId = `${prefix}-${hash}`;
+    }
+
+    // Reset matched indices since cache content will change
+    this.matchedCacheIndices.clear();
+
+    this.cacheId = safeCacheId;
+
+    if (!ifInBrowser && !ifInWorker) {
+      this.cacheFilePath =
+        cacheFilePath ||
+        join(getMidsceneRunSubDir('cache'), `${this.cacheId}${cacheFileExt}`);
+
+      // Load the new cache file if not in write-only mode
+      if (this.cacheFilePath && !this.writeOnlyMode) {
+        const cacheContent = this.loadCacheFromFile();
+        if (cacheContent) {
+          this.cache = cacheContent;
+        } else {
+          this.cache = {
+            midsceneVersion: getMidsceneVersion(),
+            cacheId: this.cacheId,
+            caches: [],
+          };
+        }
+        this.cacheOriginalLength = this.isCacheResultUsed
+          ? this.cache.caches.length
+          : 0;
+      }
+    }
+  }
 }

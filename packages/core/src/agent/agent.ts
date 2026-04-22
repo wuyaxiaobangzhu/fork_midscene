@@ -1569,6 +1569,24 @@ export class Agent<
 
     this.taskCache.flushCacheToFile(options);
   }
+
+  /**
+   * Dynamically update the cacheId and corresponding cacheFilePath.
+   * This allows external code to control which cache file to read/write
+   * before each operation.
+   *
+   * @param cacheId - The new cache identifier
+   * @param cacheFilePath - Optional explicit file path; if not provided,
+   *                        a path will be generated from the new cacheId
+   * @throws Error if cache is not configured
+   */
+  setCacheId(cacheId: string, cacheFilePath?: string): void {
+    if (!this.taskCache) {
+      throw new Error('Cache is not configured');
+    }
+
+    this.taskCache.setCacheId(cacheId, cacheFilePath);
+  }
 }
 
 export const createAgent = (
